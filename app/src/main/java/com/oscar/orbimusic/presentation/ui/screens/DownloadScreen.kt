@@ -81,10 +81,7 @@ fun DownloadScreen(downloadViewModel: DownloadViewModel) {
     val isSearching by downloadViewModel.isSearching.collectAsState()
     val searchSource by downloadViewModel.searchSource.collectAsState()
     val searchNotice by downloadViewModel.searchNotice.collectAsState()
-    val isDownloading by downloadViewModel.isDownloading.collectAsState()
-    val downloadingId by downloadViewModel.downloadingId.collectAsState()
-    val downloadProgress by downloadViewModel.downloadProgress.collectAsState()
-    val completedDownloads by downloadViewModel.completedDownloads.collectAsState()
+    val rowStates by downloadViewModel.rowStates.collectAsState()
     val downloadError by downloadViewModel.downloadError.collectAsState()
 
     //Para esconder el teclado al lanzar la busqueda y dejar ver los resultados
@@ -265,7 +262,7 @@ fun DownloadScreen(downloadViewModel: DownloadViewModel) {
                     keyboardController?.hide()
                     scope.launch { snackbarHostState.showSnackbar("Descarga iniciada") }
                 },
-                enabled = urlInput.isNotBlank() && !isDownloading
+                enabled = urlInput.isNotBlank()
             ) {
                 Icon(Icons.Rounded.Download, contentDescription = "Descargar URL")
             }
@@ -334,15 +331,6 @@ fun DownloadScreen(downloadViewModel: DownloadViewModel) {
                                             animationSpec = tween(ENTRANCE_DURATION_MS.toInt())
                                         ) { it / 4 }
                             ) {
-                                //El progreso es uno solo porque solo corre una
-                                //descarga a la vez; downloadingId dice a que fila toca
-                                val rowState = when {
-                                    result.id in completedDownloads -> DownloadRowState.Done
-                                    result.id != downloadingId -> DownloadRowState.Idle
-                                    downloadProgress < 0 -> DownloadRowState.Starting
-                                    else -> DownloadRowState.Running(downloadProgress)
-                                }
-
                                 SearchResultCard(
                                     result = result,
                                     //El servicio recibe la url tal cual viene de la busqueda
@@ -353,8 +341,8 @@ fun DownloadScreen(downloadViewModel: DownloadViewModel) {
                                             result.title
                                         )
                                     },
-                                    state = rowState,
-                                    downloadEnabled = !isDownloading
+                                    //La fila que no esta en la cola no tiene estado
+                                    state = rowStates[result.id] ?: DownloadRowState.Idle
                                 )
                             }
                         }

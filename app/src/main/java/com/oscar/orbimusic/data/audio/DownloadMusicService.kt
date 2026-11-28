@@ -13,7 +13,10 @@ import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
 import com.oscar.orbimusic.R
-import com.oscar.orbimusic.data.models.DownloadProgress
+import com.oscar.orbimusic.data.models.DownloadEvent
+import com.oscar.orbimusic.data.models.DownloadQueueItem
+import com.oscar.orbimusic.data.models.DownloadRequest
+import com.oscar.orbimusic.data.models.DownloadStatus
 import com.oscar.orbimusic.data.models.SearchOutcome
 import com.oscar.orbimusic.data.models.SearchSource
 import com.oscar.orbimusic.data.models.YtSearchResult
@@ -26,9 +29,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -36,7 +44,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
-import kotlin.math.log
 
 
 @UnstableApi
@@ -48,19 +55,31 @@ class DownloadMusicService: Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO);
 
 
-    // Es un callback que modificable donde se indicara que pasara cuando exista un error o se descargue una cancion correctamente
-    private var downloadListener: ((DownloadProgress) -> Unit)? = null;
-
     // Variable para rastrear el estado de la inicialización y evitar el error "instance not initialized"
     private val isInitialized = CompletableDeferred<Boolean>()
 
-    //Serializa las descargas: una a la vez. Si se tocan varios botones, las
-    //demas esperan su turno en vez de correr en paralelo.
-    private val downloadMutex = Mutex()
+    //La cola. Un Channel ilimitado con un solo consumidor: eso es lo que serializa
+    //las descargas, una a la vez, respetando el orden en que se tocaron los botones.
+    private val queue = Channel<DownloadRequest>(Channel.UNLIMITED)
+
+    //El estado de la cola hacia afuera. Los terminados no se podan: se quedan aqui
+    //para que su fila siga mostrando la palomita aunque se cambie de pantalla.
+    private val _queueState = MutableStateFlow<List<DownloadQueueItem>>(emptyList())
+    val queueState: StateFlow<List<DownloadQueueItem>> = _queueState.asStateFlow()
+
+    //Lo puntual: completada (hay que escanear la carpeta) y fallida (hay que avisar).
+    //extraBufferCapacity para poder emitir sin suspender desde el worker.
+    private val _events = MutableSharedFlow<DownloadEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<DownloadEvent> = _events.asSharedFlow()
 
     //Para no repetir startForeground en cada tick: la primera notificacion
     //levanta el foreground, las siguientes solo la actualizan.
     private var isForeground = false
+
+    //Resumen de la tanda actual, para el texto final cuando la cola se vacia.
+    //Se reinicia al arrancar una tanda nueva sobre la cola ya quieta.
+    private var batchCompleted = 0
+    private var batchFailed = 0
 
     companion object {
         //Canal para la notificacion
@@ -75,6 +94,18 @@ class DownloadMusicService: Service() {
         super.onCreate()
         createNotificationChannel();
         initializeYtDL();
+        startQueueWorker();
+    }
+
+
+    //Un solo consumidor del Channel. Mientras process() no termine, los demas
+    //requests se quedan en el buffer del canal esperando su turno.
+    private fun startQueueWorker() {
+        scope.launch {
+            for (request in queue) {
+                process(request)
+            }
+        }
     }
 
 
@@ -130,10 +161,97 @@ class DownloadMusicService: Service() {
         }
     }
 
-    // Permite que el ViewModel se entere de los cambios de descarga
-    @OptIn(UnstableApi::class)
-    fun setDownloadListener(listener: (DownloadProgress) -> Unit) {
-        downloadListener = listener
+    //Mete una descarga a la cola. Si esa fila ya esta en la cola sin terminar se
+    //ignora: asi un doble toque no encola la misma cancion dos veces.
+    fun enqueue(request: DownloadRequest) {
+        val current = _queueState.value
+
+        if (current.any { it.rowKey == request.rowKey && it.status.isActive }) {
+            Log.d("DownloadService", "Ya en cola, se ignora: ${request.title}")
+            return
+        }
+
+        //Si la cola estaba quieta, esta es una tanda nueva: el resumen arranca de cero
+        if (current.none { it.status.isActive }) {
+            batchCompleted = 0
+            batchFailed = 0
+        }
+
+        //Si la fila ya habia terminado antes (palomita o error), se reemplaza en su
+        //lugar en vez de duplicarla
+        _queueState.value = current.filterNot { it.rowKey == request.rowKey } +
+                DownloadQueueItem(request.rowKey, request.title, DownloadStatus.Queued)
+
+        queue.trySend(request)
+    }
+
+
+    //Lo que corre en el turno de cada item: resolver si hace falta, luego bajar.
+    private suspend fun process(request: DownloadRequest) {
+        when (request) {
+            is DownloadRequest.Direct ->
+                runDownload(request.rowKey, request.videoId, request.url, request.title)
+
+            is DownloadRequest.Deezer -> resolveAndDownload(request)
+        }
+
+        //La cola se vacio: se cierra la notificacion de la tanda. Mientras quede
+        //trabajo el servicio se queda en foreground, sin parpadear entre canciones.
+        if (_queueState.value.none { it.status.isActive }) {
+            finishNotification(batchSummary())
+        }
+    }
+
+
+    //Las canciones de Deezer no traen videoId: hay que buscarlas en YouTube primero.
+    //Esto vivia en el ViewModel, pero ahi las busquedas salian en paralelo y
+    //desordenaban la cola. Aqui corre en el turno del item, como una etapa mas.
+    private suspend fun resolveAndDownload(request: DownloadRequest.Deezer) {
+        updateStatus(request.rowKey, DownloadStatus.Resolving)
+        updateNotification("Buscando: ${request.title}", progress = -1)
+
+        val outcome = searchOnYt("${request.artist} ${request.title}", SearchSource.YT_MUSIC)
+        val match = outcome.results.firstOrNull()
+
+        if (match == null) {
+            failItem(request.rowKey, "No se encontró \"${request.title}\" en YouTube")
+            return
+        }
+
+        //fallbackFrom != null = el resultado viene de YouTube normal, se usa su url
+        //tal cual. Si no, se arma la de YouTube Music con el id.
+        val url = if (outcome.fallbackFrom == null) {
+            "https://music.youtube.com/watch?v=${match.id}"
+        } else {
+            match.url
+        }
+
+        Log.d("DownloadService", "Deezer ${request.rowKey} -> ${match.id} ($url)")
+        runDownload(request.rowKey, match.id, url, request.title)
+    }
+
+
+    //Cambia el estado de un item sin tocar su posicion en la lista
+    private fun updateStatus(rowKey: String, status: DownloadStatus) {
+        _queueState.value = _queueState.value.map {
+            if (it.rowKey == rowKey) it.copy(status = status) else it
+        }
+    }
+
+
+    private suspend fun failItem(rowKey: String, message: String) {
+        batchFailed++
+        updateStatus(rowKey, DownloadStatus.Failed(message))
+        _events.emit(DownloadEvent.Failed(rowKey, message))
+    }
+
+
+    private fun batchSummary(): String = when {
+        batchFailed == 0 && batchCompleted == 1 -> "Descarga completada"
+        batchFailed == 0 -> "$batchCompleted descargas completadas"
+        batchCompleted == 0 && batchFailed == 1 -> "No se pudo descargar"
+        batchCompleted == 0 -> "$batchFailed descargas fallaron"
+        else -> "$batchCompleted completadas, $batchFailed con error"
     }
 
 
@@ -251,19 +369,12 @@ class DownloadMusicService: Service() {
     }
 
 
-    fun downloadFromYt(videoId: String, youtubeUrl: String, title: String){
-        scope.launch {
-
-            //Una descarga a la vez.
-            downloadMutex.withLock {
-                runDownload(videoId, youtubeUrl, title)
-            }
-
-        }
-    }
-
-
-    private suspend fun runDownload(videoId: String, youtubeUrl: String, title: String) {
+    private suspend fun runDownload(
+        rowKey: String,
+        videoId: String,
+        youtubeUrl: String,
+        title: String
+    ) {
         try {
             // Espera a que la inicialización termine antes de continuar para evitar IllegalStateException
             if (!isInitialized.await()) {
@@ -272,7 +383,7 @@ class DownloadMusicService: Service() {
 
             //Se avisa de inmediato con progreso -1 para que la fila pinte el
             //spinner indeterminado: yt-dlp todavia no reporta nada util
-            notifyProgress(videoId, title, -1)
+            notifyProgress(rowKey, title, -1)
 
             val musicDir = getMusicDirectory();
             Log.d("DownloadService", "Descargando a: ${musicDir.absolutePath}");
@@ -284,7 +395,7 @@ class DownloadMusicService: Service() {
                 val percent = progress.toInt()
                 if (percent != lastReported && percent >= 0) {
                     lastReported = percent
-                    notifyProgress(videoId, title, percent)
+                    notifyProgress(rowKey, title, percent)
                 }
             }
 
@@ -333,18 +444,13 @@ class DownloadMusicService: Service() {
                 }
 
 
-                //La descarga termino: la notificacion deja de ser permanente y
-                //el servicio sale de foreground para que se pueda descartar
-                finishNotification("Descarga completada: $title")
-                downloadListener?.invoke(
-                    DownloadProgress(
-                        videoId = videoId,
-                        isCompleted = true,
-                        error = null,
-                        downloadedPath = musicDir.absolutePath,
-                        progress = 100
-                    )
-                );
+                //La palomita se marca aqui y no cuando el progreso llegue a 100:
+                //yt-dlp se queda en 99 durante FFmpeg y nunca reporta el 100.
+                //La notificacion NO se cierra todavia: si quedan canciones en la
+                //cola el servicio se queda en foreground para la siguiente.
+                batchCompleted++
+                updateStatus(rowKey, DownloadStatus.Done)
+                _events.emit(DownloadEvent.Completed(rowKey))
                 Log.d("DownloadService", "Download completed: $title")
             } else {
                 Log.e("DownloadService", "Exit code: ${result.exitCode}")
@@ -356,15 +462,9 @@ class DownloadMusicService: Service() {
 
         }catch (e: Exception){
             Log.e("DownloadService", "Download error", e)
-            finishNotification("Error al descargar: $title")
-            // Notifica el error al ViewModel
-            downloadListener?.invoke(
-                DownloadProgress(
-                    videoId = videoId,
-                    isCompleted = false,
-                    error = friendlyError(e.message)
-                )
-            )
+            //Que una falle no detiene la cola: se marca y el worker sigue con la
+            //siguiente. El motivo llega al ViewModel por el evento, para el Snackbar.
+            failItem(rowKey, friendlyError(e.message))
         }
     }
 
@@ -394,12 +494,10 @@ class DownloadMusicService: Service() {
     }
 
 
-    //Actualiza notificacion y ViewModel con el mismo progreso
-    private fun notifyProgress(videoId: String, title: String, percent: Int) {
-        updateNotification("Descargando: $title", percent.coerceAtLeast(0))
-        downloadListener?.invoke(
-            DownloadProgress(videoId = videoId, progress = percent)
-        )
+    //Actualiza notificacion y estado de la cola con el mismo progreso
+    private fun notifyProgress(rowKey: String, title: String, percent: Int) {
+        updateStatus(rowKey, DownloadStatus.Running(percent))
+        updateNotification("Descargando: $title", percent)
     }
 
     //Opciones de la descarga. Extraido aqui para poder repetir la misma peticion
@@ -472,10 +570,25 @@ class DownloadMusicService: Service() {
     }
 
 
+    //"2 de 5" cuando hay cola, null cuando esta es la unica. Se cuenta sobre la
+    //tanda: terminadas + la de ahora, contra el total que sigue vivo.
+    private fun queuePositionText(): String? {
+        val items = _queueState.value
+        val pending = items.count { it.status.isActive }
+        if (pending <= 1) return null
+
+        val finished = batchCompleted + batchFailed
+        return "${finished + 1} de ${finished + pending}"
+    }
+
+
     private fun buildNotification(text: String, progress: Int, ongoing: Boolean) =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Loop - Descargas")
             .setContentText(text) // Texto variable (título de la canción, estado)
+            //El avance de la cola va en el subtexto para no competir con el
+            //titulo de la cancion, que es lo que de verdad se quiere leer
+            .setSubText(if (ongoing) queuePositionText() else null)
             .setSmallIcon(R.drawable.ic_launcher_foreground) // Icono
             .setPriority(NotificationCompat.PRIORITY_LOW) // Baja prioridad
             .setOngoing(ongoing)
@@ -508,9 +621,10 @@ class DownloadMusicService: Service() {
     };
 
 
-    //La descarga acabo, bien o mal: se quita el ongoing y el servicio sale de
-    //foreground para que la notificacion se pueda descartar. Antes nadie
-    //llamaba a stopForeground y se quedaba pegada para siempre.
+    //La cola se vacio: se quita el ongoing y el servicio sale de foreground para
+    //que la notificacion se pueda descartar. Solo se llama al final de la tanda,
+    //no por cancion: salir y entrar de foreground entre item e item deja un hueco
+    //en el que el sistema puede matar el servicio con la cola a medias.
     private fun finishNotification(text: String) {
         stopForeground(STOP_FOREGROUND_DETACH)
         isForeground = false

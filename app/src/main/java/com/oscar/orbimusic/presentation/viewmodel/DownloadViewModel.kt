@@ -10,13 +10,21 @@ import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.oscar.orbimusic.data.audio.DownloadMusicService
 import com.oscar.orbimusic.data.audio.DownloadMusicServiceConnection
+import com.oscar.orbimusic.data.models.DownloadEvent
+import com.oscar.orbimusic.data.models.DownloadQueueItem
+import com.oscar.orbimusic.data.models.DownloadRequest
+import com.oscar.orbimusic.data.models.DownloadStatus
 import com.oscar.orbimusic.data.models.SearchSource
 import com.oscar.orbimusic.data.models.YtSearchResult
 import com.oscar.orbimusic.di.AppModule
+import com.oscar.orbimusic.presentation.ui.components.DownloadRowState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 @UnstableApi
@@ -27,23 +35,17 @@ class DownloadViewModel(private val context: Context): ViewModel() {
     //Conexion del servicio para descargar la muscia
     private lateinit var serviceConnection: DownloadMusicServiceConnection;
 
-    //Flowstate del progreso de la descarga (20...,30...). Vale -1 mientras
-    //yt-dlp todavia no reporta nada, que la fila pinta como indeterminado.
-    private val _downloadProgress = MutableStateFlow(-1);
-    val downloadProgress: StateFlow<Int> = _downloadProgress.asStateFlow();
+    //Espejo de la cola del servicio. Es un MutableStateFlow propio y no el flow
+    //del servicio directo porque el enlace es asincrono: la pantalla puede
+    //componerse antes de que haya servicio al que suscribirse.
+    private val _queue = MutableStateFlow<List<DownloadQueueItem>>(emptyList());
 
-    //Que cancion se esta descargando. Sin esto el progreso no se puede mapear
-    //a su fila en la lista de resultados.
-    private val _downloadingId = MutableStateFlow<String?>(null);
-    val downloadingId: StateFlow<String?> = _downloadingId.asStateFlow();
-
-    //Ids ya descargados, para pintarles la palomita
-    private val _completedDownloads = MutableStateFlow<Set<String>>(emptySet());
-    val completedDownloads: StateFlow<Set<String>> = _completedDownloads.asStateFlow();
-
-    //Variable que indica si se esta descargando algo
-    private val _isDownloading = MutableStateFlow(false);
-    val isDownloading: StateFlow<Boolean> = _isDownloading.asStateFlow();
+    //Lo que la UI consulta: rowKey -> estado de su boton. Un mapa en vez de una
+    //lista para que cada fila sea una busqueda y no un recorrido, y para que las
+    //cuatro pantallas no repitan la misma cadena de when.
+    val rowStates: StateFlow<Map<String, DownloadRowState>> = _queue
+        .map { items -> items.associate { it.rowKey to it.status.toRowState() } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap());
 
     //Variable en caso de error al descargar
     private val _downloadError = MutableStateFlow<String?>(null);
@@ -71,14 +73,9 @@ class DownloadViewModel(private val context: Context): ViewModel() {
     //El ultimo texto buscado.
     private var lastQuery: String = "";
 
-    //Las descargas que vienen de Deezer no se identifican por el id de YouTube
-    //sino por una clave de la fila ("deezer:<id>"): el id de YouTube no se
-    //conoce hasta que termina la busqueda. El servicio reporta con el id de
-    //YouTube, asi que aqui se traduce de vuelta. Concurrent porque el callback
-    //llega desde el hilo del servicio.
-    private val rowKeyByVideoId = java.util.concurrent.ConcurrentHashMap<String, String>();
-
-    private fun rowKeyFor(videoId: String): String = rowKeyByVideoId[videoId] ?: videoId;
+    //Las suscripciones al servicio, para poder cortarlas si se desconecta
+    private var queueJob: Job? = null;
+    private var eventsJob: Job? = null;
 
     //Cuando se construye la opantalla se conecta automaticamente al servicio de descargas
     init {
@@ -91,34 +88,24 @@ class DownloadViewModel(private val context: Context): ViewModel() {
     private fun connectToDownloadService() {
         serviceConnection = DownloadMusicServiceConnection { service ->
             downloadService = service
-            service.setDownloadListener { progress ->
-                when {
-                    progress.error != null -> {
-                        _downloadError.value = progress.error
-                        rowKeyByVideoId.remove(progress.videoId)
-                        _downloadingId.value = null
-                        _isDownloading.value = false
-                    }
 
-                    progress.isCompleted -> {
-                        //La palomita se dispara aqui y no cuando el progreso
-                        //llegue a 100: yt-dlp se queda en 99 durante FFmpeg y
-                        //nunca reporta el 100
-                        _completedDownloads.value =
-                            _completedDownloads.value + rowKeyFor(progress.videoId)
-                        rowKeyByVideoId.remove(progress.videoId)
-                        _downloadingId.value = null
-                        _isDownloading.value = false
+            //Puede llegar un reenlace tras una desconexion: se cortan las
+            //suscripciones viejas para no quedarse con dos colectores
+            queueJob?.cancel();
+            eventsJob?.cancel();
 
-                        viewModelScope.launch {
-                            AppModule.scanMusicFiles(context)
-                        }
-                    }
+            //El estado de la cola vive en el servicio; aqui solo se refleja
+            queueJob = viewModelScope.launch {
+                service.queueState.collect { _queue.value = it }
+            }
 
-                    else -> {
-                        _downloadingId.value = rowKeyFor(progress.videoId)
-                        _downloadProgress.value = progress.progress
-                        _isDownloading.value = true
+            //Lo puntual, lo que no se puede leer del estado: escanear al terminar
+            //y enseñar el motivo al fallar
+            eventsJob = viewModelScope.launch {
+                service.events.collect { event ->
+                    when (event) {
+                        is DownloadEvent.Completed -> AppModule.scanMusicFiles(context)
+                        is DownloadEvent.Failed -> _downloadError.value = event.message
                     }
                 }
             }
@@ -185,8 +172,8 @@ class DownloadViewModel(private val context: Context): ViewModel() {
         searchJob?.cancel();
         _searchResults.value = emptyList();
         _isSearching.value = false;
-        //Las palomitas viven mientras la lista este en pantalla
-        _completedDownloads.value = emptySet();
+        //Las palomitas ya no se borran aqui: ese estado vive en la cola del
+        //servicio, asi que sobrevive a salir y volver a la pantalla
         _searchNotice.value = null;
         lastQuery = "";
     }
@@ -201,66 +188,40 @@ class DownloadViewModel(private val context: Context): ViewModel() {
         DownloadSong(videoId, url, "URL")
     }
 
+    //Encola una cancion que ya tiene url: resultados de busqueda y URL pegada.
+    //La fila se identifica por el propio videoId.
     fun DownloadSong(videoId: String, url: String, title: String){
         //Antes era downloadService!!, que tiraba NPE si se tocaba un boton
         //antes de que el servicio terminara de enlazarse
         val service = downloadService ?: return;
 
-        //Se siembra el estado aqui y no se espera al callback: el servicio
-        //puede tardar en reportar, y mientras tanto la fila ya debe mostrar
-        //el spinner y los demas botones quedar deshabilitados
-        _downloadingId.value = videoId;
-        _downloadProgress.value = -1;
-        _isDownloading.value = true;
-
-        service.downloadFromYt(videoId, url, title);
+        service.enqueue(DownloadRequest.Direct(videoId, title, videoId, url));
     }
 
-    //Clave de fila para una cancion de Deezer. La pantalla la usa para comparar
-    //contra downloadingId y completedDownloads.
+    //Clave de fila para una cancion de Deezer. La pantalla la usa para consultar
+    //su estado en rowStates.
     fun deezerRowKey(trackId: Long): String = "deezer:$trackId";
 
-    //Descarga una cancion de Deezer: primero la busca en YouTube Music por
-    //"artista titulo" y baja el primer resultado. Si YT Music viene vacio,
-    //searchOnYt ya cae a YouTube normal y se usa ese resultado.
+    //Encola una cancion de Deezer. La busqueda en YouTube la hace el servicio
+    //cuando le toca el turno: hacerla aqui lanzaba una por cada toque en
+    //paralelo y el orden de la cola dependia de cual terminara primero.
     fun downloadDeezerTrack(trackId: Long, artist: String, title: String){
         val service = downloadService ?: return;
-        if (_isDownloading.value) return;
 
-        val rowKey = deezerRowKey(trackId);
-
-        //Spinner desde ya: la busqueda tarda unos segundos antes de que el
-        //servicio reporte cualquier progreso
-        _downloadingId.value = rowKey;
-        _downloadProgress.value = -1;
-        _isDownloading.value = true;
-
-        viewModelScope.launch {
-            val outcome = service.searchOnYt("$artist $title", SearchSource.YT_MUSIC);
-            val match = outcome.results.firstOrNull();
-
-            if (match == null) {
-                _downloadError.value = "No se encontró \"$title\" en YouTube";
-                _downloadingId.value = null;
-                _isDownloading.value = false;
-                return@launch;
-            }
-
-            //fallbackFrom != null = el resultado viene de YouTube normal, se usa
-            //su url tal cual. Si no, se arma la de YouTube Music con el id.
-            val url = if (outcome.fallbackFrom == null) {
-                "https://music.youtube.com/watch?v=${match.id}"
-            } else {
-                match.url
-            };
-
-            Log.d("DOWNLOADVIEWMODEL", "Deezer $trackId -> ${match.id} ($url)");
-            rowKeyByVideoId[match.id] = rowKey;
-            service.downloadFromYt(match.id, url, title);
-        }
+        service.enqueue(DownloadRequest.Deezer(deezerRowKey(trackId), title, artist));
     }
 
+}
 
 
-
+//El estado de la cola traducido a lo que pinta el boton. Failed no tiene fila
+//propia a proposito: vuelve a Idle para poder reintentar con otro toque, y el
+//motivo sale en el Snackbar.
+private fun DownloadStatus.toRowState(): DownloadRowState = when (this) {
+    DownloadStatus.Queued -> DownloadRowState.Queued
+    DownloadStatus.Resolving -> DownloadRowState.Starting
+    is DownloadStatus.Running ->
+        if (percent < 0) DownloadRowState.Starting else DownloadRowState.Running(percent)
+    DownloadStatus.Done -> DownloadRowState.Done
+    is DownloadStatus.Failed -> DownloadRowState.Idle
 }

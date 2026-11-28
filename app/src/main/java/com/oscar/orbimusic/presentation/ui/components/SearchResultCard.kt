@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +43,8 @@ import com.oscar.orbimusic.presentation.ui.theme.LoopTheme
 sealed interface DownloadRowState {
     //Sin descargar: se muestra el boton
     data object Idle : DownloadRowState
+    //Encolada: hay otra bajando y esta espera su turno
+    data object Queued : DownloadRowState
     //Se lanzo pero yt-dlp aun no reporta porcentaje: spinner indeterminado
     data object Starting : DownloadRowState
     data class Running(val percent: Int) : DownloadRowState
@@ -54,8 +57,7 @@ fun SearchResultCard(
     modifier: Modifier = Modifier,
     result: YtSearchResult,
     onDownload: () -> Unit,
-    state: DownloadRowState = DownloadRowState.Idle,
-    downloadEnabled: Boolean = true
+    state: DownloadRowState = DownloadRowState.Idle
 ) {
     Row(
         modifier
@@ -98,7 +100,6 @@ fun SearchResultCard(
         DownloadStateButton(
             state = state,
             title = result.title,
-            enabled = downloadEnabled,
             onDownload = onDownload
         )
     }
@@ -111,7 +112,6 @@ fun SearchResultCard(
 fun DownloadStateButton(
     state: DownloadRowState,
     title: String,
-    enabled: Boolean,
     onDownload: () -> Unit,
     modifier: Modifier = Modifier,
     tint: Color? = null,
@@ -126,26 +126,31 @@ fun DownloadStateButton(
         val accent = tint ?: MaterialTheme.colorScheme.secondary
 
         when (state) {
+            //Siempre tocable: con la cola ya no hay motivo para deshabilitarlo,
+            //un toque de mas simplemente encola la cancion
             DownloadRowState.Idle -> {
                 IconButton(
                     onClick = onDownload,
-                    enabled = enabled,
                     modifier = Modifier.size(buttonSize)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Download,
                         contentDescription = "Descargar $title",
-                        //Con tinte propio (sobre una caratula) se apaga el mismo
-                        //color: caer a onSurfaceVariant lo haria desaparecer.
-                        //Sin tinte, las filas conservan el gris de siempre.
-                        tint = when {
-                            enabled -> accent
-                            tint != null -> accent.copy(alpha = 0.4f)
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = accent,
                         modifier = Modifier.size(iconSize)
                     )
                 }
+            }
+
+            //Esperando turno: el mismo acento pero apagado, para que se lea como
+            //"ya la pediste" sin competir con la que de verdad esta bajando
+            DownloadRowState.Queued -> {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = "En cola",
+                    tint = accent.copy(alpha = 0.4f),
+                    modifier = Modifier.size(iconSize)
+                )
             }
 
             DownloadRowState.Starting -> {
@@ -200,6 +205,18 @@ fun SearchResultCardPreview() {
                 ),
                 onDownload = {},
                 state = DownloadRowState.Idle
+            )
+            SearchResultCard(
+                result = YtSearchResult(
+                    id = "5",
+                    title = "Esperando turno en la cola",
+                    channel = "Canal",
+                    durationSeconds = 200,
+                    thumbnailUrl = "",
+                    url = ""
+                ),
+                onDownload = {},
+                state = DownloadRowState.Queued
             )
             SearchResultCard(
                 result = YtSearchResult(

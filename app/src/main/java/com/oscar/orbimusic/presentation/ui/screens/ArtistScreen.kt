@@ -99,10 +99,7 @@ fun ArtistScreen(
         onDispose { artistViewModel.stopPreview() }
     }
 
-    val isDownloading by downloadViewModel.isDownloading.collectAsState()
-    val downloadingId by downloadViewModel.downloadingId.collectAsState()
-    val downloadProgress by downloadViewModel.downloadProgress.collectAsState()
-    val completedDownloads by downloadViewModel.completedDownloads.collectAsState()
+    val rowStates by downloadViewModel.rowStates.collectAsState()
     val downloadError by downloadViewModel.downloadError.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -201,15 +198,6 @@ fun ArtistScreen(
                     items(visibleTracks, key = { it.id }) { track ->
                         val rowKey = downloadViewModel.deezerRowKey(track.id)
 
-                        //Misma logica que AlbumScreen: un solo progreso,
-                        //downloadingId dice a que fila le toca
-                        val rowState = when {
-                            rowKey in completedDownloads -> DownloadRowState.Done
-                            rowKey != downloadingId -> DownloadRowState.Idle
-                            downloadProgress < 0 -> DownloadRowState.Starting
-                            else -> DownloadRowState.Running(downloadProgress)
-                        }
-
                         AlbumTrackRow(
                             track = track,
                             //Solo en colaboraciones: si es el mismo artista de
@@ -223,8 +211,8 @@ fun ArtistScreen(
                                     artistViewModel.togglePreview(track.id)
                                 }
                             },
-                            downloadState = rowState,
-                            downloadEnabled = !isDownloading,
+                            //Se puede encolar siempre: el servicio las serializa
+                            downloadState = rowStates[rowKey] ?: DownloadRowState.Idle,
                             onDownload = {
                                 downloadViewModel.downloadDeezerTrack(
                                     trackId = track.id,

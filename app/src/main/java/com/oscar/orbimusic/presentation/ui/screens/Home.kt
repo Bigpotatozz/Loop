@@ -139,10 +139,7 @@ fun HomeScreen(
     val previewTrackId by homeViewModel.previewTrackId.collectAsState()
     val isPreviewLoading by homeViewModel.isPreviewLoading.collectAsState()
 
-    val isDownloading by downloadViewModel.isDownloading.collectAsState()
-    val downloadingId by downloadViewModel.downloadingId.collectAsState()
-    val downloadProgress by downloadViewModel.downloadProgress.collectAsState()
-    val completedDownloads by downloadViewModel.completedDownloads.collectAsState()
+    val rowStates by downloadViewModel.rowStates.collectAsState()
     val downloadError by downloadViewModel.downloadError.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -254,15 +251,9 @@ fun HomeScreen(
                 state = searchState,
                 previewTrackId = previewTrackId,
                 isPreviewLoading = isPreviewLoading,
-                isDownloading = isDownloading,
                 downloadRowState = { trackId ->
-                    val rowKey = downloadViewModel.deezerRowKey(trackId)
-                    when {
-                        rowKey in completedDownloads -> DownloadRowState.Done
-                        rowKey != downloadingId -> DownloadRowState.Idle
-                        downloadProgress < 0 -> DownloadRowState.Starting
-                        else -> DownloadRowState.Running(downloadProgress)
-                    }
+                    rowStates[downloadViewModel.deezerRowKey(trackId)]
+                        ?: DownloadRowState.Idle
                 },
                 onPreview = { trackId ->
                     if (isMainPlaying) onPauseMain()
@@ -358,12 +349,6 @@ fun HomeScreen(
                 ) {
                     items(state.tracks, key = { it.id }) { track ->
                         val rowKey = downloadViewModel.deezerRowKey(track.id)
-                        val rowState = when {
-                            rowKey in completedDownloads -> DownloadRowState.Done
-                            rowKey != downloadingId -> DownloadRowState.Idle
-                            downloadProgress < 0 -> DownloadRowState.Starting
-                            else -> DownloadRowState.Running(downloadProgress)
-                        }
 
                         CarouselCard(
                             coverUrl = track.coverXl,
@@ -377,8 +362,8 @@ fun HomeScreen(
                             },
                             isPreviewing = previewTrackId == track.id && !isPreviewLoading,
                             isPreviewLoading = previewTrackId == track.id && isPreviewLoading,
-                            downloadState = rowState,
-                            downloadEnabled = !isDownloading,
+                            //Se puede encolar siempre: el servicio las serializa
+                            downloadState = rowStates[rowKey] ?: DownloadRowState.Idle,
                             onDownload = {
                                 downloadViewModel.downloadDeezerTrack(
                                     trackId = track.id,
@@ -492,7 +477,6 @@ private fun HomeSearchResults(
     state: HomeSearchState,
     previewTrackId: Long?,
     isPreviewLoading: Boolean,
-    isDownloading: Boolean,
     downloadRowState: (Long) -> DownloadRowState,
     onPreview: (Long) -> Unit,
     onDownload: (Track) -> Unit,
@@ -597,7 +581,6 @@ private fun HomeSearchResults(
                             isPreviewLoading = previewTrackId == track.id && isPreviewLoading,
                             onPreview = track.previewUrl?.let { { onPreview(track.id) } },
                             downloadState = downloadRowState(track.id),
-                            downloadEnabled = !isDownloading,
                             onDownload = { onDownload(track) },
                             //12 + los 10 internos de la fila = los 22 del Home
                             modifier = Modifier.padding(horizontal = 12.dp),
@@ -809,7 +792,6 @@ internal fun CarouselCard(
     isPreviewing: Boolean = false,
     isPreviewLoading: Boolean = false,
     downloadState: DownloadRowState? = null,
-    downloadEnabled: Boolean = true,
     onDownload: (() -> Unit)? = null,
     coverContent: (@Composable (Modifier) -> Unit)? = null
 ) {
@@ -873,7 +855,6 @@ internal fun CarouselCard(
                     DownloadStateButton(
                         state = downloadState,
                         title = title,
-                        enabled = downloadEnabled,
                         onDownload = onDownload,
                         tint = Color.White,
                         buttonSize = 32.dp,

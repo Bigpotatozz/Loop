@@ -93,10 +93,7 @@ fun AlbumScreen(
         onDispose { albumViewModel.stopPreview() }
     }
 
-    val isDownloading by downloadViewModel.isDownloading.collectAsState()
-    val downloadingId by downloadViewModel.downloadingId.collectAsState()
-    val downloadProgress by downloadViewModel.downloadProgress.collectAsState()
-    val completedDownloads by downloadViewModel.completedDownloads.collectAsState()
+    val rowStates by downloadViewModel.rowStates.collectAsState()
     val downloadError by downloadViewModel.downloadError.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -180,15 +177,6 @@ fun AlbumScreen(
                 items(album.tracks, key = { it.id }) { track ->
                     val rowKey = downloadViewModel.deezerRowKey(track.id)
 
-                    //Misma logica que las filas de DownloadScreen: un solo
-                    //progreso, downloadingId dice a que fila le toca
-                    val rowState = when {
-                        rowKey in completedDownloads -> DownloadRowState.Done
-                        rowKey != downloadingId -> DownloadRowState.Idle
-                        downloadProgress < 0 -> DownloadRowState.Starting
-                        else -> DownloadRowState.Running(downloadProgress)
-                    }
-
                     AlbumTrackRow(
                         track = track,
                         //Solo se muestra el artista si difiere del del album
@@ -204,9 +192,8 @@ fun AlbumScreen(
                                 albumViewModel.togglePreview(track.id)
                             }
                         },
-                        downloadState = rowState,
-                        //Una descarga a la vez, igual que en la busqueda
-                        downloadEnabled = !isDownloading,
+                        //Se puede encolar siempre: el servicio las serializa
+                        downloadState = rowStates[rowKey] ?: DownloadRowState.Idle,
                         onDownload = {
                             downloadViewModel.downloadDeezerTrack(
                                 trackId = track.id,
@@ -354,7 +341,6 @@ internal fun AlbumTrackRow(
     isPreviewLoading: Boolean,
     onPreview: (() -> Unit)?,
     downloadState: DownloadRowState,
-    downloadEnabled: Boolean,
     onDownload: () -> Unit,
     modifier: Modifier = Modifier,
     //Solo ArtistScreen la pasa: en el album todas comparten caratula
@@ -449,7 +435,6 @@ internal fun AlbumTrackRow(
         DownloadStateButton(
             state = downloadState,
             title = track.title,
-            enabled = downloadEnabled,
             onDownload = onDownload
         )
     }
