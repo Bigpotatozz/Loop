@@ -1,11 +1,7 @@
 package com.oscar.orbimusic.data.models
 
-//Un elemento de la cola de descargas, tal como lo necesita la UI. La cola vive en
-//DownloadMusicService: aqui solo esta lo que se publica hacia afuera.
+
 data class DownloadQueueItem(
-    //Clave de fila. Para una descarga directa es el videoId de YouTube; para una
-    //cancion de Deezer es "deezer:<id>", porque el videoId no se conoce hasta
-    //despues de la busqueda y la fila necesita identificarse desde el primer toque.
     val rowKey: String,
     val title: String,
     val status: DownloadStatus
@@ -46,9 +42,6 @@ sealed interface DownloadRequest {
     ) : DownloadRequest
 }
 
-//Lo puntual, lo que no es estado: el ViewModel escanea la carpeta al completar y
-//enseña el Snackbar al fallar. Si esto viviera en el StateFlow habria que
-//diferenciar listas para saber que acaba de pasar.
 sealed interface DownloadEvent {
     data class Completed(val rowKey: String) : DownloadEvent
     data class Failed(val rowKey: String, val message: String) : DownloadEvent

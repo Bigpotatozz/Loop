@@ -59,16 +59,12 @@ class DownloadMusicService: Service() {
     private val isInitialized = CompletableDeferred<Boolean>()
 
     //La cola. Un Channel ilimitado con un solo consumidor: eso es lo que serializa
-    //las descargas, una a la vez, respetando el orden en que se tocaron los botones.
     private val queue = Channel<DownloadRequest>(Channel.UNLIMITED)
 
-    //El estado de la cola hacia afuera. Los terminados no se podan: se quedan aqui
-    //para que su fila siga mostrando la palomita aunque se cambie de pantalla.
     private val _queueState = MutableStateFlow<List<DownloadQueueItem>>(emptyList())
     val queueState: StateFlow<List<DownloadQueueItem>> = _queueState.asStateFlow()
 
     //Lo puntual: completada (hay que escanear la carpeta) y fallida (hay que avisar).
-    //extraBufferCapacity para poder emitir sin suspender desde el worker.
     private val _events = MutableSharedFlow<DownloadEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<DownloadEvent> = _events.asSharedFlow()
 
@@ -77,7 +73,6 @@ class DownloadMusicService: Service() {
     private var isForeground = false
 
     //Resumen de la tanda actual, para el texto final cuando la cola se vacia.
-    //Se reinicia al arrancar una tanda nueva sobre la cola ya quieta.
     private var batchCompleted = 0
     private var batchFailed = 0
 
@@ -204,8 +199,6 @@ class DownloadMusicService: Service() {
 
 
     //Las canciones de Deezer no traen videoId: hay que buscarlas en YouTube primero.
-    //Esto vivia en el ViewModel, pero ahi las busquedas salian en paralelo y
-    //desordenaban la cola. Aqui corre en el turno del item, como una etapa mas.
     private suspend fun resolveAndDownload(request: DownloadRequest.Deezer) {
         updateStatus(request.rowKey, DownloadStatus.Resolving)
         updateNotification("Buscando: ${request.title}", progress = -1)
@@ -443,11 +436,6 @@ class DownloadMusicService: Service() {
 
                 }
 
-
-                //La palomita se marca aqui y no cuando el progreso llegue a 100:
-                //yt-dlp se queda en 99 durante FFmpeg y nunca reporta el 100.
-                //La notificacion NO se cierra todavia: si quedan canciones en la
-                //cola el servicio se queda en foreground para la siguiente.
                 batchCompleted++
                 updateStatus(rowKey, DownloadStatus.Done)
                 _events.emit(DownloadEvent.Completed(rowKey))
@@ -620,11 +608,6 @@ class DownloadMusicService: Service() {
         }
     };
 
-
-    //La cola se vacio: se quita el ongoing y el servicio sale de foreground para
-    //que la notificacion se pueda descartar. Solo se llama al final de la tanda,
-    //no por cancion: salir y entrar de foreground entre item e item deja un hueco
-    //en el que el sistema puede matar el servicio con la cola a medias.
     private fun finishNotification(text: String) {
         stopForeground(STOP_FOREGROUND_DETACH)
         isForeground = false

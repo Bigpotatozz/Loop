@@ -34,15 +34,7 @@ class DownloadViewModel(private val context: Context): ViewModel() {
     private var downloadService: DownloadMusicService? = null;
     //Conexion del servicio para descargar la muscia
     private lateinit var serviceConnection: DownloadMusicServiceConnection;
-
-    //Espejo de la cola del servicio. Es un MutableStateFlow propio y no el flow
-    //del servicio directo porque el enlace es asincrono: la pantalla puede
-    //componerse antes de que haya servicio al que suscribirse.
     private val _queue = MutableStateFlow<List<DownloadQueueItem>>(emptyList());
-
-    //Lo que la UI consulta: rowKey -> estado de su boton. Un mapa en vez de una
-    //lista para que cada fila sea una busqueda y no un recorrido, y para que las
-    //cuatro pantallas no repitan la misma cadena de when.
     val rowStates: StateFlow<Map<String, DownloadRowState>> = _queue
         .map { items -> items.associate { it.rowKey to it.status.toRowState() } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap());
