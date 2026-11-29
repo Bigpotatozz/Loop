@@ -51,6 +51,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -170,6 +171,7 @@ fun ExpandedPlayerScreen(playerState: PlayerState, mediaViewModel: MediaViewMode
             .offset { IntOffset(0, dragOffset.roundToInt()) }
             .sharedPlayerBounds(PlayerContainerKey, corner = 0.dp, cornerOther = 12.dp)
             .background(background)
+            .pointerInput(Unit){}
     ) {
 
         Box(
