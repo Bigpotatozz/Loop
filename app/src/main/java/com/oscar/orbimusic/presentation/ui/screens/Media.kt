@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -83,11 +84,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.text.style.TextOverflow
 import coil.compose.AsyncImage
 import com.oscar.orbimusic.data.local.database.entities.PlaySource
+import com.oscar.orbimusic.domain.models.AlbumGroup
 import com.oscar.orbimusic.domain.models.PlaylistSelection
 import com.oscar.orbimusic.domain.models.PlaylistSummary
 import com.oscar.orbimusic.domain.models.Song
 import com.oscar.orbimusic.presentation.ui.animations.LocalPlayerAnimatedScope
 import com.oscar.orbimusic.presentation.ui.animations.LocalPlaylistAnimatedScope
+import com.oscar.orbimusic.presentation.ui.animations.albumCoverKey
 import com.oscar.orbimusic.presentation.ui.animations.playlistCoverKey
 import com.oscar.orbimusic.presentation.ui.animations.sharedPlaylistElement
 import com.oscar.orbimusic.presentation.ui.icons.PlayerIcons
@@ -614,9 +617,13 @@ private fun PlaylistDetailHeader(
     songs: List<Song>,
     onBack: () -> Unit,
     onPlay: () -> Unit,
-    onShuffle: () -> Unit
+    onShuffle: () -> Unit,
+    //Los albumes tambien van sin id: sin estos dos se confundirian con Favoritos
+    coverKey: String = playlistCoverKey(summary.id),
+    fallbackIcon: ImageVector? = null,
+    backDescription: String = "Regresar a las playlists"
 ) {
-    val isFavorites = summary.id == null
+    val isFavorites = summary.id == null && fallbackIcon == null
     val hasSongs = songs.isNotEmpty()
     //El degradado tiene que fundir con el fondo real de la pantalla, que es
     //primary: en este tema primary es el color de fondo, no un acento
@@ -632,14 +639,14 @@ private fun PlaylistDetailHeader(
             //La clave compartida es la misma que la fila del primer nivel.
             PlaylistCoverMosaic(
                 coverPaths = summary.coverPaths,
-                fallbackIcon = if (isFavorites) Icons.Rounded.Favorite
+                fallbackIcon = fallbackIcon ?: if (isFavorites) Icons.Rounded.Favorite
                 else Icons.Rounded.QueueMusic,
                 fallbackTint = if (isFavorites) FavoriteRed
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .sharedPlaylistElement(playlistCoverKey(summary.id))
+                    .sharedPlaylistElement(coverKey)
                     //Solo el degradado inferior: funde el borde con el fondo en
                     //vez de cortarlo en seco
                     .drawWithContent {
@@ -666,7 +673,7 @@ private fun PlaylistDetailHeader(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Regresar a las playlists",
+                    contentDescription = backDescription,
                     tint = MaterialTheme.colorScheme.secondary
                 )
             }
@@ -790,6 +797,55 @@ private fun PlaylistSummaryCard(
     }
 }
 
+
+@Composable
+private fun AlbumCard(
+    album: AlbumGroup,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(5.dp)
+    ) {
+        PlaylistCoverMosaic(
+            coverPaths = album.coverPaths,
+            fallbackIcon = Icons.Rounded.Album,
+            fallbackTint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .sharedPlaylistElement(albumCoverKey(album.name))
+                .clip(RoundedCornerShape(8.dp))
+        )
+
+        Spacer(Modifier.height(5.dp))
+
+        Text(
+            text = album.name,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = (-0.2).sp
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = if (album.songs.size == 1) "1 canción" else "${album.songs.size} canciones",
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 12.5.sp,
+                lineHeight = 14.sp
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaScreen(mediaViewModel: MediaViewModel){
@@ -804,10 +860,12 @@ fun MediaScreen(mediaViewModel: MediaViewModel){
     val playlistSongs by mediaViewModel.playlistSongs.collectAsState();
     //Un solo Set para toda la pantalla, en vez de una consulta por fila
     val favoriteIds by mediaViewModel.favoriteIds.collectAsState();
+    val albums by mediaViewModel.albums.collectAsState();
 
-    //0 = nombre, 1 = artista, 2 = recientes, 3 = playlists
+    //0 = nombre, 1 = artista, 2 = recientes, 3 = playlists, 4 = albumes
     var selectedFilter by rememberSaveable { mutableIntStateOf(2) }
     val groupedByPlaylist = selectedFilter == 3
+    val groupedByAlbum = selectedFilter == 4
 
     //Dentro de una playlist, el boton de atras cierra el segundo nivel en vez
     //de salirse de la app
@@ -815,10 +873,16 @@ fun MediaScreen(mediaViewModel: MediaViewModel){
         mediaViewModel.closePlaylist()
     }
 
-    //Al salir del filtro Playlists se cierra lo que hubiera abierto, para no
-    //regresar despues a un segundo nivel que ya no corresponde
-    LaunchedEffect(groupedByPlaylist) {
-        if (!groupedByPlaylist) mediaViewModel.closePlaylist()
+    //Al cambiar de filtro se cierra lo que hubiera abierto, para no regresar
+    //despues a un segundo nivel que ya no corresponde
+    LaunchedEffect(selectedFilter) {
+        val current = openPlaylist
+        val stillValid = when (current) {
+            null -> true
+            is PlaylistSelection.Album -> groupedByAlbum
+            else -> groupedByPlaylist
+        }
+        if (!stillValid) mediaViewModel.closePlaylist()
     }
 
     val pendingPlaylist by mediaViewModel.pendingPlaylist.collectAsState()
@@ -904,14 +968,24 @@ fun MediaScreen(mediaViewModel: MediaViewModel){
 
                 //Se busca con selection y no con openPlaylist: mientras esta
                 //rama se desvanece, openPlaylist ya cambio
-                val openSummary = selection?.let { sel ->
-                    playlistSummaries.firstOrNull { summary ->
-                        when (sel) {
-                            is PlaylistSelection.Favorites -> summary.id == null
-                            is PlaylistSelection.Real -> summary.id == sel.id
+                val openSummary = when (selection) {
+                    null -> null
+                    is PlaylistSelection.Favorites ->
+                        playlistSummaries.firstOrNull { it.id == null }
+                    is PlaylistSelection.Real ->
+                        playlistSummaries.firstOrNull { it.id == selection.id }
+                    //El album se disfraza de PlaylistSummary para reusar el header
+                    is PlaylistSelection.Album ->
+                        albums.firstOrNull { it.name == selection.name }?.let { album ->
+                            PlaylistSummary(
+                                id = null,
+                                name = album.name,
+                                songCount = album.songs.size,
+                                coverPaths = album.coverPaths
+                            )
                         }
-                    }
                 }
+                val openAlbum = selection as? PlaylistSelection.Album
 
                 var branchSongs by remember { mutableStateOf(playlistSongs) }
                 if (selection == openPlaylist) branchSongs = playlistSongs
@@ -942,6 +1016,8 @@ fun MediaScreen(mediaViewModel: MediaViewModel){
                         Text(
                             text = if (groupedByPlaylist) {
                                 if (playlistSummaries.size == 1) "1 lista" else "${playlistSummaries.size} listas"
+                            } else if (groupedByAlbum) {
+                                if (albums.size == 1) "1 álbum" else "${albums.size} álbumes"
                             } else {
                                 if (songs.size == 1) "1 canción" else "${songs.size} canciones"
                             },
@@ -981,6 +1057,12 @@ fun MediaScreen(mediaViewModel: MediaViewModel){
                                 selectedFilter = 3
                             }
                         }
+                        item {
+                            //Igual que Playlists: agrupa, no reordena allSongs
+                            FilterPill("Álbumes", selectedFilter == 4) {
+                                selectedFilter = 4
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(16.dp))
@@ -998,14 +1080,21 @@ fun MediaScreen(mediaViewModel: MediaViewModel){
                     //SEGUNDO NIVEL: las canciones de la playlist abierta
                     if (openSummary != null) {
 
-                        val playSource = openSummary.id
-                            ?.let { PlaySource.playlist(it) }
-                            ?: PlaySource.FAVORITES
+                        val playSource = when {
+                            openAlbum != null -> PlaySource.album(openAlbum.name)
+                            openSummary.id != null -> PlaySource.playlist(openSummary.id)
+                            else -> PlaySource.FAVORITES
+                        }
 
                         item(key = "detail-header") {
                             PlaylistDetailHeader(
                                 summary = openSummary,
                                 songs = branchSongs,
+                                coverKey = openAlbum?.let { albumCoverKey(it.name) }
+                                    ?: playlistCoverKey(openSummary.id),
+                                fallbackIcon = openAlbum?.let { Icons.Rounded.Album },
+                                backDescription = if (openAlbum != null) "Regresar a los álbumes"
+                                else "Regresar a las playlists",
                                 onBack = { mediaViewModel.closePlaylist() },
                                 onPlay = {
                                     mediaViewModel.playSongs(branchSongs, 0, playSource)
@@ -1037,6 +1126,9 @@ fun MediaScreen(mediaViewModel: MediaViewModel){
                             //tarjeta queden alineados al deslizar
                             Box(Modifier.padding(horizontal = 12.dp)) {
                                 SwipeToRemove(
+                                    //De un album no se "quita": la cancion es suya.
+                                    //Borrar el archivo ya se hace desde la lista general
+                                    enabled = openAlbum == null,
                                     onRemove = {
                                         val id = openSummary.id
                                         if (id == null) {
@@ -1095,6 +1187,43 @@ fun MediaScreen(mediaViewModel: MediaViewModel){
                                         //Favoritos (id null) se queda sin gesto
                                         onLongClick = summary.id?.let {
                                             { playlistToDelete = summary }
+                                        }
+                                    )
+                                }
+                                if (par.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+
+                    //PRIMER NIVEL de albumes: misma rejilla que las playlists
+                    } else if (groupedByAlbum) {
+
+                        if (albums.isEmpty()) {
+                            item(key = "empty-albums") {
+                                Text(
+                                    text = "Todavía no hay álbumes. Descarga canciones y aparecerán aquí.",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        items(
+                            albums.chunked(2),
+                            key = { par -> "album-row-${par.first().name}" }
+                        ) { par ->
+                            Row(
+                                Modifier.padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                par.forEach { album ->
+                                    AlbumCard(
+                                        album = album,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            mediaViewModel.openPlaylist(
+                                                PlaylistSelection.Album(album.name)
+                                            )
                                         }
                                     )
                                 }

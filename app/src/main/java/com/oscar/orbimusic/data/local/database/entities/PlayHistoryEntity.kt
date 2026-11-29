@@ -34,4 +34,5 @@ object PlaySource {
     const val FAVORITES = "favoritos"
 
     fun playlist(idPlaylist: Long) = "playlist:$idPlaylist"
+    fun album(name: String) = "album:$name"
 }

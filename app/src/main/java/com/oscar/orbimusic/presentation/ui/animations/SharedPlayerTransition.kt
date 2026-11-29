@@ -33,6 +33,9 @@ const val PlayerContainerKey = "player-container"
 //Favoritos no tiene id en la tabla, de ahi el "fav".
 fun playlistCoverKey(id: Long?) = "playlist-cover-${id ?: "fav"}"
 
+//Prefijo propio para no chocar con Favoritos, que tambien va sin id
+fun albumCoverKey(name: String) = "album-cover-$name"
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 private val playerBounds = BoundsTransform { _, _ ->
     spring(

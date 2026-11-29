@@ -14,7 +14,9 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.oscar.orbimusic.data.audio.AudioPlayerService
 import com.oscar.orbimusic.data.audio.toMediaItem
 import com.oscar.orbimusic.data.local.database.entities.PlaySource
+import com.oscar.orbimusic.domain.models.AlbumGroup
 import com.oscar.orbimusic.domain.models.PlayerState
+import com.oscar.orbimusic.domain.models.YOUTUBE_ALBUM_NAME
 import com.oscar.orbimusic.domain.models.Playlist
 import com.oscar.orbimusic.domain.models.PlaylistSelection
 import com.oscar.orbimusic.domain.models.PlaylistSummary
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -314,6 +317,42 @@ class MediaViewModel (private val songRepository: SongRepository,
         songRepository.getPlaylistSummaries()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    // ---------- ALBUMES ----------
+
+
+    val albums: StateFlow<List<AlbumGroup>> = songRepository.getAllSongs()
+        .map(::groupByAlbum)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private fun groupByAlbum(songs: List<Song>): List<AlbumGroup> {
+        val (withoutAlbum, withAlbum) = songs.partition {
+            it.album.isBlank() || it.album == "Desconocido"
+        }
+
+        val real = withAlbum
+            .groupBy { it.album.trim().lowercase() }
+            .values
+            .map { group ->
+                AlbumGroup(
+                    name = group.first().album.trim(),
+                    isYoutube = false,
+                    coverPaths = listOfNotNull(group.firstNotNullOfOrNull { it.albumArtPath }),
+                    songs = group.sortedBy { it.title.lowercase() }
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
+        if (withoutAlbum.isEmpty()) return real
+        val youtube = AlbumGroup(
+            name = YOUTUBE_ALBUM_NAME,
+            isYoutube = true,
+            coverPaths = withoutAlbum.mapNotNull { it.albumArtPath }.distinct().take(4),
+            songs = withoutAlbum.sortedBy { it.title.lowercase() }
+        )
+        return real + youtube
+    }
+
+
     //Que playlist esta abierta en el segundo nivel. Null = primer nivel.
     private val _openPlaylist = MutableStateFlow<PlaylistSelection?>(null);
     val openPlaylist: StateFlow<PlaylistSelection?> = _openPlaylist.asStateFlow();
@@ -347,6 +386,9 @@ class MediaViewModel (private val songRepository: SongRepository,
                 //Favoritos vive en su propia tabla, no en playlistDetalle
                 is PlaylistSelection.Favorites -> songRepository.getFavoriteSongs()
                 is PlaylistSelection.Real -> songRepository.getPlaylistSongs(selection.id)
+                is PlaylistSelection.Album -> albums.map { groups ->
+                    groups.firstOrNull { it.name == selection.name }?.songs.orEmpty()
+                }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())

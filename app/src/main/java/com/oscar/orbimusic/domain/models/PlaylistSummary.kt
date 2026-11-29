@@ -10,4 +10,5 @@ class PlaylistSummary(
 sealed interface PlaylistSelection {
     data object Favorites : PlaylistSelection
     data class Real(val id: Long) : PlaylistSelection
+    data class Album(val name: String) : PlaylistSelection
 }
