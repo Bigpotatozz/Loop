@@ -56,6 +56,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import com.oscar.orbimusic.presentation.ui.components.EqualizerAnimation
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -159,8 +160,29 @@ fun AlbumScreen(
             ) {
                 //La cabecera va como item y no fija arriba, igual que en el
                 //detalle de playlist: se va con el scroll
+       
+                val trackStates = album.tracks.map {
+                    rowStates[downloadViewModel.deezerRowKey(it.id)] ?: DownloadRowState.Idle
+                }
+                val doneCount = trackStates.count { it == DownloadRowState.Done }
+                val albumDownloadState = when {
+                    trackStates.isEmpty() -> null
+                    doneCount == trackStates.size -> DownloadRowState.Done
+                    trackStates.any {
+                        it == DownloadRowState.Queued ||
+                            it == DownloadRowState.Starting ||
+                            it is DownloadRowState.Running
+                    } -> DownloadRowState.Running(doneCount * 100 / trackStates.size)
+                    else -> DownloadRowState.Idle
+                }
+
                 item(key = "album-header") {
-                    AlbumDetailHeader(album = album, onBack = onBack)
+                    AlbumDetailHeader(
+                        album = album,
+                        onBack = onBack,
+                        downloadState = albumDownloadState,
+                        onDownloadAll = { downloadViewModel.downloadDeezerTracks(album.tracks) }
+                    )
                 }
 
                 if (album.tracks.isEmpty()) {
@@ -240,7 +262,12 @@ internal fun AlbumBackButton(onBack: () -> Unit) {
 //Misma estructura que PlaylistDetailHeader, con la caratula del album en vez
 //del mosaico 2x2.
 @Composable
-private fun AlbumDetailHeader(album: AlbumDetail, onBack: () -> Unit) {
+private fun AlbumDetailHeader(
+    album: AlbumDetail,
+    onBack: () -> Unit,
+    downloadState: DownloadRowState?,
+    onDownloadAll: () -> Unit
+) {
     //El degradado funde con el fondo real de la pantalla, que es primary
     val background = MaterialTheme.colorScheme.primary
 
@@ -271,16 +298,40 @@ private fun AlbumDetailHeader(album: AlbumDetail, onBack: () -> Unit) {
         }
 
         Column(Modifier.padding(horizontal = 12.dp)) {
-            Text(
-                text = album.title,
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            //Top y no Center: con titulo de dos lineas el boton queda en la primera
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    text = album.title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (downloadState != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        DownloadStateButton(
+                            state = downloadState,
+                            title = "álbum ${album.title}",
+                            onDownload = onDownloadAll,
+                            tint = MaterialTheme.colorScheme.primary,
+                            buttonSize = 44.dp,
+                            iconSize = 22.dp
+                        )
+                    }
+                }
+            }
 
             Spacer(Modifier.height(3.dp))
 

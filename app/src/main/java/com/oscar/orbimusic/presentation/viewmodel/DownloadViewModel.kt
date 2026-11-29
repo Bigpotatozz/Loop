@@ -17,6 +17,7 @@ import com.oscar.orbimusic.data.models.DownloadStatus
 import com.oscar.orbimusic.data.models.SearchSource
 import com.oscar.orbimusic.data.models.YtSearchResult
 import com.oscar.orbimusic.di.AppModule
+import com.oscar.orbimusic.domain.models.Track
 import com.oscar.orbimusic.presentation.ui.components.DownloadRowState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -201,6 +202,20 @@ class DownloadViewModel(private val context: Context): ViewModel() {
         val service = downloadService ?: return;
 
         service.enqueue(DownloadRequest.Deezer(deezerRowKey(trackId), title, artist));
+    }
+    fun downloadDeezerTracks(tracks: List<Track>){
+        val service = downloadService ?: return;
+
+        val done = _queue.value
+            .filter { it.status == DownloadStatus.Done }
+            .map { it.rowKey }
+            .toSet();
+
+        tracks.filterNot { deezerRowKey(it.id) in done }.forEach { track ->
+            service.enqueue(
+                DownloadRequest.Deezer(deezerRowKey(track.id), track.title, track.artistName)
+            );
+        }
     }
 
 }
