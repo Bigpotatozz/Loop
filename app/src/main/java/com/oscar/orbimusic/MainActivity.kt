@@ -327,11 +327,11 @@ fun AppNavigation(modifier: Modifier, hostController: NavHostController, mediaVi
 
 @Composable
 fun Navbar(navController: NavController, onHomeClick: () -> Unit){
-    val items = listOf("Home", "Media", "Search");
+    val items = listOf("Home" to "home", "Biblioteca" to "media", "Descargas" to "search");
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val selectedItem = items.indexOfFirst { it.lowercase() == currentRoute }
+    val selectedItem = items.indexOfFirst { it.second == currentRoute }
     val selectedIcons = listOf(Icons.Rounded.Home, Icons.Rounded.Album, Icons.Rounded.Search);
     val unselectedIcons = listOf(Icons.Rounded.Home, Icons.Rounded.Album, Icons.Rounded.Search);
 
@@ -342,12 +342,11 @@ fun Navbar(navController: NavController, onHomeClick: () -> Unit){
         contentColor = MaterialTheme.colorScheme.contentColorFor(NavigationBarDefaults.containerColor)) {
 
 
-        items.forEachIndexed { index, item ->
-            NavigationBarItem(icon = { Icon(if(selectedItem == index) selectedIcons[index] else unselectedIcons[index], contentDescription = item) },
-                label = { Text(item) },
+        items.forEachIndexed { index, (label, route) ->
+            NavigationBarItem(icon = { Icon(if(selectedItem == index) selectedIcons[index] else unselectedIcons[index], contentDescription = label) },
+                label = { Text(label) },
                 selected = selectedItem == index,
                 onClick = {
-                    val route = item.lowercase()
                     navController.navigate(route) {
                         popUpTo(navController.graph.findStartDestination().id)
                         launchSingleTop = true

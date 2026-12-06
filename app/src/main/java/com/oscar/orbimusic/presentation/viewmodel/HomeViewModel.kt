@@ -10,10 +10,13 @@ import com.oscar.orbimusic.presentation.models.TopAlbumsState
 import com.oscar.orbimusic.presentation.models.TopTracksState
 import com.oscar.orbimusic.presentation.models.TrendingState
 import com.oscar.orbimusic.presentation.player.PreviewPlayer
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class HomeViewModel(
@@ -133,6 +136,21 @@ class HomeViewModel(
     //busqueda vieja podria pisar los resultados de la nueva
     private var searchJob: Job? = null;
 
+
+    private var lastSearchedQuery: String? = null;
+    @OptIn(FlowPreview::class)
+    private val liveSearch = viewModelScope.launch {
+        _query
+            .debounce(SEARCH_DEBOUNCE_MS)
+            .map { it.trim() }
+            .collect { text ->
+                when {
+                    text.length < MIN_QUERY_LENGTH -> resetResults()
+                    text != lastSearchedQuery -> search(text)
+                }
+            }
+    }
+
     fun search(query: String) {
         val trimmed = query.trim();
         if (trimmed.isEmpty()) {
@@ -140,6 +158,7 @@ class HomeViewModel(
             return;
         }
 
+        lastSearchedQuery = trimmed;
         searchJob?.cancel();
         searchJob = viewModelScope.launch {
             _search.value = HomeSearchState.Loading;
@@ -159,9 +178,15 @@ class HomeViewModel(
     }
 
     fun clearSearch() {
-        searchJob?.cancel();
         //Texto y resultados se limpian juntos, nunca uno sin el otro
         _query.value = "";
+        resetResults();
+    }
+
+    //Vuelve al Home sin tocar el texto del campo
+    private fun resetResults() {
+        searchJob?.cancel();
+        lastSearchedQuery = null;
         //Si sonaba el preview de un resultado, se calla junto con la busqueda
         if (searchTrackUrl(preview.previewTrackId.value) != null) preview.stop();
         _search.value = HomeSearchState.Idle;
@@ -207,5 +232,11 @@ class HomeViewModel(
     override fun onCleared() {
         super.onCleared();
         preview.release();
+    }
+
+    private companion object {
+        //Lo que tarda una pausa natural al terminar una palabra
+        const val SEARCH_DEBOUNCE_MS = 400L
+        const val MIN_QUERY_LENGTH = 2
     }
 }

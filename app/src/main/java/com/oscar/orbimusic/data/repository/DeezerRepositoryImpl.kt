@@ -4,6 +4,8 @@ import android.util.Log
 import com.oscar.orbimusic.data.network.DeezerClient
 import com.oscar.orbimusic.data.network.dto.AlbumDto
 import com.oscar.orbimusic.data.network.dto.ArtistDto
+import com.oscar.orbimusic.data.network.dto.DeezerErrorDto
+import com.oscar.orbimusic.data.network.dto.DeezerListDto
 import com.oscar.orbimusic.data.network.dto.TrackDto
 import com.oscar.orbimusic.domain.models.Album
 import com.oscar.orbimusic.domain.models.AlbumDetail
@@ -16,6 +18,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlin.coroutines.cancellation.CancellationException
+
+class DeezerQuotaException :
+    IllegalStateException("Demasiadas búsquedas seguidas. Intenta en unos segundos.")
 
 //Artist no es data class, asi que no tiene copy()
 private fun Artist.withFanCount(fans: Int?): Artist = Artist(
@@ -131,13 +136,13 @@ class DeezerRepositoryImpl(
             coroutineScope {
                 val artists = async {
                     searchPart("artistas", query) {
-                        deezerClient.searchArtists(query, limit).data.orEmpty()
+                        deezerClient.searchArtists(query, limit).dataOrThrow()
                             .mapNotNull { it.toDomainModel() }
                     }
                 }
                 val albums = async {
                     searchPart("albumes", query) {
-                        deezerClient.searchAlbums(query, limit).data.orEmpty()
+                        deezerClient.searchAlbums(query, limit).dataOrThrow()
                             .mapNotNull { it.toDomainModel() }
                     }
                 }
@@ -145,7 +150,7 @@ class DeezerRepositoryImpl(
                     searchPart("canciones", query) {
                         //Se numeran por relevancia: la fila del album pinta
                         //"position" y la busqueda no la trae
-                        deezerClient.searchTracks(query, limit).data.orEmpty()
+                        deezerClient.searchTracks(query, limit).dataOrThrow()
                             .mapIndexedNotNull { index, track -> track.toDomainModel(positionOverride = index + 1) }
                     }
                 }
@@ -179,10 +184,17 @@ class DeezerRepositoryImpl(
             block()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: DeezerQuotaException) {
+            throw e
         } catch (e: Exception) {
             Log.w("DeezerRepository", "Fallo la busqueda de $label \"$query\"", e)
             null
         }
+    }
+    private fun <T> DeezerListDto<T>.dataOrThrow(): List<T> {
+        val err = error ?: return data.orEmpty()
+        if (err.code == DeezerErrorDto.QUOTA_EXCEEDED) throw DeezerQuotaException()
+        throw IllegalStateException("Deezer: ${err.message ?: err.type ?: "error ${err.code}"}")
     }
 
     override suspend fun getArtist(id: Long, topLimit: Int): Result<ArtistDetail> {
