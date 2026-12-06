@@ -14,6 +14,7 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.oscar.orbimusic.data.audio.AudioPlayerService
 import com.oscar.orbimusic.data.audio.toMediaItem
 import com.oscar.orbimusic.data.local.database.entities.PlaySource
+import com.oscar.orbimusic.data.preferences.PlaybackPreferences
 import com.oscar.orbimusic.domain.models.AlbumGroup
 import com.oscar.orbimusic.domain.models.PlayerState
 import com.oscar.orbimusic.domain.models.YOUTUBE_ALBUM_NAME
@@ -39,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
 class MediaViewModel (private val songRepository: SongRepository,
+                      private val playbackPreferences: PlaybackPreferences,
                       private val context: Context): ViewModel() {
     private var controller: MediaController? = null;
     private var controllerFuture: ListenableFuture<MediaController>? = null;
@@ -97,24 +99,34 @@ class MediaViewModel (private val songRepository: SongRepository,
         val songId: Long,
         val durationMs: Long,
         val shuffle: Boolean,
-        val source: String
+        val source: String,
+        //Donde arranco a sonar. Es 0 salvo al reanudar una sesion guardada:
+        //reanudar en 2:30 y escuchar 10 s debe contar 10 s, no 2:40
+        val startPositionMs: Long = 0L
     )
 
     private var pendingPlay: PendingPlay? = null
 
-    private fun openPlay(song: Song, source: String) {
+    //Source de una cola que no se armo en esta sesion (restaurada del disco o
+    //del servicio vivo). Abre el pendingPlay cuando de verdad empieza a sonar.
+    private var restoredSource: String? = null
+
+    private fun openPlay(song: Song, source: String, startPositionMs: Long = 0L) {
         pendingPlay = PendingPlay(
             songId = song.id,
             durationMs = song.duration,
             shuffle = _shuffle.value,
-            source = source
+            source = source,
+            startPositionMs = startPositionMs
         )
     }
 
-    private fun closePlay(msPlayed: Long) {
+    //endPositionMs es la posicion absoluta donde se dejo de escuchar
+    private fun closePlay(endPositionMs: Long) {
         val play = pendingPlay ?: return
         pendingPlay = null
 
+        val msPlayed = endPositionMs - play.startPositionMs
         if (msPlayed <= 0) return
 
         viewModelScope.launch {
@@ -186,6 +198,14 @@ class MediaViewModel (private val songRepository: SongRepository,
             openPlay(newSong, pending.source)
         }
 
+        //Cola restaurada: no hubo playSongs(), asi que el historial se abre
+        //aqui, la primera vez que suena, desde la posicion reanudada
+        val source = restoredSource
+        if (pendingPlay == null && source != null && isPlaying && newSong != null) {
+            openPlay(newSong, source, startPositionMs = player.currentPosition)
+            restoredSource = null
+        }
+
         _playerState.update { currentState ->
             currentState.copy(
                 isPlaying = isPlaying,
@@ -209,6 +229,7 @@ class MediaViewModel (private val songRepository: SongRepository,
                 player.addListener(playerListener)
 
                 if (player.mediaItemCount > 0) {
+                    //El servicio siguio vivo: la cola sigue en el player
                     restoreFromPlayer(player)
                 } else {
                     player.shuffleModeEnabled = _shuffle.value
@@ -217,14 +238,50 @@ class MediaViewModel (private val songRepository: SongRepository,
                         _shuffle.value -> Player.REPEAT_MODE_ALL
                         else           -> Player.REPEAT_MODE_OFF
                     }
+                    //El servicio murio: se rellena con lo que guardo en disco
+                    restoreFromDisk(player)
                 }
             }, MoreExecutors.directExecutor())
+        }
+    }
+
+    //Carga la ultima sesion en el player, en pausa y en el segundo donde se
+    //quedo. Despues restoreFromPlayer() arma la cola de la UI como si el
+    //servicio nunca hubiera muerto, y el mini reproductor aparece solo.
+    private fun restoreFromDisk(player: MediaController) {
+        val saved = playbackPreferences.load() ?: return
+
+        viewModelScope.launch {
+            val byId = songRepository.getAllSongs().first().associateBy { it.id }
+            val currentId = saved.queueIds[saved.index]
+
+            //Si la cancion que sonaba se borro, no se adivina otra
+            if (currentId !in byId) {
+                Log.w("MediaViewModel", "La ultima cancion ya no existe; no se restaura")
+                return@launch
+            }
+
+            //Las borradas desde entonces se quitan de la cola
+            val songs = saved.queueIds.mapNotNull(byId::get)
+            val index = songs.indexOfFirst { it.id == currentId }
+
+            //Pudo haberse armado otra cola mientras se leia la base de datos
+            if (player.mediaItemCount > 0) return@launch
+
+            player.shuffleModeEnabled = saved.shuffle
+            player.repeatMode = saved.repeatMode
+            player.setMediaItems(songs.map { it.toMediaItem() }, index, saved.positionMs)
+            //prepare() sin play(): queda listo para sonar al tocar play
+            player.prepare()
+
+            restoreFromPlayer(player)
         }
     }
 
     private fun restoreFromPlayer(player: MediaController) {
         _shuffle.value = player.shuffleModeEnabled
         _repeat.value = player.repeatMode == Player.REPEAT_MODE_ONE
+        restoredSource = playbackPreferences.load()?.source ?: PlaySource.LIBRARY
 
         val ids = (0 until player.mediaItemCount).map {
             player.getMediaItemAt(it).mediaId.toLongOrNull()
@@ -461,6 +518,8 @@ class MediaViewModel (private val songRepository: SongRepository,
 
         setQueue(songs, safeIndex)
 
+        restoredSource = null
+        playbackPreferences.saveSource(source)
         openPlay(songs[safeIndex], source)
     }
     fun deleteSong(song: Song) {
@@ -490,6 +549,8 @@ class MediaViewModel (private val songRepository: SongRepository,
 
         setQueue(_allSongs.value, index)
 
+        restoredSource = null
+        playbackPreferences.saveSource(source)
         song?.let { openPlay(it, source) }
     }
 

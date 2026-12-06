@@ -13,6 +13,7 @@ import com.oscar.orbimusic.data.local.database.dao.PlaylistDao
 import com.oscar.orbimusic.data.local.database.dao.SongDao
 import com.oscar.orbimusic.data.local.database.SongDatabase
 import com.oscar.orbimusic.data.network.DeezerClient
+import com.oscar.orbimusic.data.preferences.PlaybackPreferences
 import com.oscar.orbimusic.data.preferences.ThemePreferences
 import com.oscar.orbimusic.data.repository.DeezerRepositoryImpl
 import com.oscar.orbimusic.data.repository.SongRepositoryImpl
@@ -59,13 +60,19 @@ object AppModule {
         ThemePreferences(context);
     };
 
+    //AudioPlayerService crea la suya: puede arrancar sin que se haya
+    //inicializado AppModule. SharedPreferences es la misma por debajo.
+    private val playbackPreferences: PlaybackPreferences by lazy {
+        PlaybackPreferences(context);
+    };
+
     suspend fun scanMusicFiles(context: Context){
         val fileScanner = FileScanner(context, songDao);
         fileScanner.scanMusicFolder(context)
     }
 
     val mediaViewModelFactory: ViewModelProvider.Factory = viewModelFactory {
-        initializer { MediaViewModel(songRepository, context) }
+        initializer { MediaViewModel(songRepository, playbackPreferences, context) }
     }
 
     @OptIn(UnstableApi::class)
