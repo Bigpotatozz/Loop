@@ -12,44 +12,41 @@
 ```
 app/src/main/java/com/oscar/orbimusic/
 ├── data/
-│   ├── audio/                 # Servicios de audio
+│   ├── audio/
 │   │   ├── AudioPlayerService.kt
-│   │   ├── AudioServiceConnection.kt
-│   │   ├── DownloadMusicService.kt         # Descarga + búsqueda (todo yt-dlp)
+│   │   ├── DownloadMusicService.kt         # Cola de descargas + búsqueda (todo yt-dlp)
 │   │   ├── DownloadMusicServiceConnection.kt
-│   │   └── FileScanner.kt
-│   ├── models/                # Data classes de la capa de datos
-│   │   ├── DownloadProgress.kt
-│   │   └── YtSearchResult.kt               # ✨ Nuevo
-│   ├── repository/
-│   │   └── SongRepositoryImpl.kt
-│   └── local/database/        # Room Database
-│       ├── SongDao.kt
-│       ├── SongDatabase.kt
-│       └── SongEntity.kt
+│   │   ├── FileScanner.kt
+│   │   └── SongMediaItem.kt
+│   ├── local/database/
+│   │   ├── SongDatabase.kt
+│   │   ├── dao/        # SongDao, FavoritesDao, PlaylistDao, PlayHistoryDao
+│   │   └── entities/   # SongEntity, PlayHistoryEntity
+│   ├── models/         # DownloadQueueItem (estado/request/evento de la cola),
+│   │                   # SearchOutcome, SearchSource, YtSearchResult, Playlist*
+│   ├── network/        # DeezerClient (Retrofit) + dto/
+│   ├── preferences/
+│   │   └── ThemePreferences.kt
+│   └── repository/     # SongRepositoryImpl, DeezerRepositoryImpl
 ├── domain/
-│   ├── model/
-│   │   ├── PlayerState.kt
-│   │   └── Song.kt
-│   └── repository/
-│       └── SongRepository.kt
+│   ├── models/         # Song, Track, Album, AlbumDetail, AlbumGroup, Artist,
+│   │                   # ArtistDetail, Playlist, PlaylistSummary, PlayerState...
+│   └── repository/     # SongRepository, DeezerRepository
 ├── presentation/
+│   ├── models/         # Estados de pantalla (AlbumState, ArtistState, Trending...)
+│   ├── player/
+│   │   └── PreviewPlayer.kt                # Preview de 30s de Deezer
 │   ├── ui/
-│   │   ├── components/        # Componentes reutilizables
-│   │   │   ├── MediaCard.kt
-│   │   │   ├── PreviewMediaSong.kt
-│   │   │   └── PastPrevMediaSong.kt
-│   │   └── screens/
-│   │       ├── ExapandedPlayerScreen.kt
-│   │       └── DownloadScreen.kt           # ✨ Nuevo (en desarrollo)
-│   ├── utils/
-│   │   └── parseTime.kt
-│   └── viewmodel/
-│       ├── MediaViewModel.kt
-│       └── DownloadViewModel.kt            # ✨ Nuevo
+│   │   ├── animations/ # SharedPlayerTransition
+│   │   ├── components/ # MediaCard, SearchResultCard, AddToPlaylistDialog...
+│   │   ├── screens/    # Home, Media, AlbumScreen, ArtistScreen, DownloadScreen,
+│   │   │               # ExapandedPlayerScreen, Search (stub)
+│   │   └── theme/
+│   ├── utils/          # ParseTime, FormatFans
+│   └── viewmodel/      # Media, Download, Home, AlbumScreen, ArtistScreen
 ├── di/
 │   └── AppModule.kt
-└── MainActivity.kt
+└── MainActivity.kt     # NavHost: home, album/{id}, artist/{id}, media, search
 ```
 
 ## 🎯 Características Actuales
@@ -63,19 +60,19 @@ app/src/main/java/com/oscar/orbimusic/
 - ✅ Pantalla expandida del reproductor
 - ✅ Indicador de modo (Normal/Shuffle/Repeat)
 - ✅ Botones con estilos mejorados (favorito, cerrar)
-- ✅ **Descarga de música desde YouTube (backend)**
-  - DownloadMusicService funcional
-  - Descarga de audio M4A con metadatos
+- ✅ **Descarga de música desde YouTube**
+  - Audio M4A con metadatos y carátula, guardado en carpeta privada de la app
   - Integración con FileScanner para escaneo automático
-  - Notificaciones de progreso
-  - Guardado en carpeta privada de app
-
-## 🚀 Características en Desarrollo
-
-- 🔄 **UI para descargas**
-  - DownloadScreen (pantalla de búsqueda)
-  - Diálogo de descarga con progreso
-  - Integración con DownloadViewModel
+  - **Cola de descargas**: una a la vez, con estado por fila y notificación por tanda
+  - Búsqueda en YouTube / YT Music desde `DownloadScreen`
+  - Descarga de canciones de Deezer (se resuelven en YouTube al tocarles turno)
+  - **Descarga de álbum completo** desde `AlbumScreen`
+- ✅ Home con charts de Deezer (top canciones, álbumes, artistas) y buscador de Deezer
+- ✅ Preview de 30s (`PreviewPlayer`)
+- ✅ Pantalla de álbum y **pantalla de artista** (top, álbumes, relacionados)
+- ✅ Favoritos y playlists (Room)
+- ✅ Biblioteca agrupada por álbum (`AlbumGroup`)
+- ✅ Switch de tema claro/oscuro persistido (`ThemePreferences`)
 
 ## 📋 Decisiones Arquitectónicas
 
@@ -160,44 +157,30 @@ io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1
    - ✅ Crear DownloadMusicService
    - ✅ Integrar con FileScanner
    - ✅ Descargas con metadatos
-3. 🔄 **Búsqueda en YouTube (PRIORIDAD)**
-   - ✅ `searchOnYt()` en DownloadMusicService
-   - ✅ `search()` / `clearSearch()` + `searchResults` / `isSearching` en DownloadViewModel
-   - 🔄 Lista de resultados en DownloadScreen con botón de descarga por fila
-4. ⏸️ **Limitar a una descarga a la vez** (pendiente, decidido pero no aplicado)
-5. 🔄 Sistema de favoritos
-6. 🔄 Historial de reproducción
-7. 🔄 Playlists personalizadas
-8. ⏸️ **Selector de tema independiente del sistema** (aplazado 10 nov 2026)
+3. ✅ Búsqueda en YouTube con lista de resultados y descarga por fila
+4. ✅ **Una descarga a la vez** — resuelto con la cola (`Channel` + un consumidor),
+   no con el `Mutex` que se había planeado
+5. ✅ Favoritos
+6. 🔄 Historial de reproducción (se graba, falta leerlo — ver 9)
+7. ✅ Playlists personalizadas
+8. ✅ **Selector de tema** — hecho como `Switch` de dos estados (ver nota abajo)
 9. ⏸️ **Pestaña de usuario con estadísticas** (aplazado 10 nov 2026)
-10. 🔄 **Pantalla de artista** — el carrusel del Home ya los lista pero no son
-    tocables. Los endpoints están verificados y documentados en "API de Deezer";
-    `artist/{id}/top` trae `preview`, así que se reusa `PreviewPlayer`. Falta decidir
-    qué secciones lleva (top de canciones, álbumes, similares) y cómo se navega.
+10. ✅ **Pantalla de artista** — ruta `artist/{artistId}`, se abre desde el carrusel
+    del Home, desde el buscador de Deezer y desde los relacionados (apila otra
+    `ArtistScreen`, atrás regresa al anterior)
+11. ✅ Agrupación por álbum en la biblioteca y descarga de álbum completo
+12. 🔄 `SearchScreen` (`Search.kt`) sigue siendo un stub
 
-### 8. Selector de tema — contexto ya investigado
+### 8. Selector de tema — cómo quedó
 
-Motivo real: Oscar mantiene el sistema en claro por las notificaciones, pero quiere
-la app en oscuro. **Tres estados: Sistema (por defecto), Claro, Oscuro** — seguir al
-sistema se queda como comportamiento normal, el override es opcional.
+`ThemePreferences` (SharedPreferences `settings`, clave `dark_theme`) expone
+`darkTheme: StateFlow<Boolean?>`: `null` = seguir al sistema. `MainActivity` lo lee
+antes de la primera composición (`applySystemBarStyle`), así que no hay parpadeo.
 
-Lo que ya está listo: `OrbiMusicTheme` **ya recibe** `darkTheme: Boolean =
-isSystemInDarkTheme()` (`theme/Theme.kt`). Hoy nadie le pasa valor, así que cae en el
-default. El cambio es alimentar ese parámetro desde una preferencia guardada; no hay
-que tocar `DarkColorScheme` ni `LightColorScheme`.
-
-Lo que falta decidir o hacer:
-- **`HomeScreen` es un stub.** `Home.kt` completo es un `Text("Home screen")`. La
-  cabecera título/subtítulo que pide el diseño **no existe** ahí; hay que crearla.
-- **Un `Switch` no sirve**: son dos estados y hacen falta tres. Quedaron sobre la mesa
-  pastilla con chevron que abre menú (consistente con el selector de fuente de
-  `DownloadScreen`), icono que cicla, o segmentado de tres iconos. Sin decidir.
-- **Persistencia**: hay precedente de `SharedPreferences` en `DownloadMusicService`
-  (prefs `ytdl`). El estado tiene que leerse antes de la primera composición o se verá
-  un parpadeo con el tema equivocado.
-- El bloque título/subtítulo está **duplicado en cinco lugares** con los mismos valores
-  (`headlineSmall` bold, `letterSpacing` -0.5, `Spacer` 2.dp, `bodyMedium` 13.5.sp).
-  Si se escribe una sexta vez, considerar extraerlo a un composable compartido.
+La UI es un `ThemeSwitch` en el Home. Se había planeado un selector de **tres
+estados** (Sistema/Claro/Oscuro), pero el `Switch` solo tiene dos: **una vez que el
+usuario lo toca, ya no hay forma de volver a "seguir al sistema"** desde la app. El
+modelo (`Boolean?`) ya lo soporta; solo falta la UI si algún día se quiere.
 
 ### 9. Pestaña de usuario con estadísticas — contexto ya investigado
 
